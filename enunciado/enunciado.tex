@@ -1,0 +1,254 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{wrapfig}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!60!black},
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!70!black},
+  columns=fullflexible,
+  frame=single,
+  rulecolor=\color{gray!40},
+  aboveskip=0.8em,
+  belowskip=0.8em,
+}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\vb}{\vec{b}}
+
+\title{Tópicos Especiais em Aprendizado por Reforço -- COS767}
+\author{2026/3}
+\date{Trabalho Prático 2}
+
+\begin{document}
+\maketitle
+
+\section{Cenário}
+
+\setlength{\columnsep}{2em}
+\begin{wrapfigure}[22]{r}{0.34\textwidth}
+  \vspace{-1.5em}
+  \centering
+  \includegraphics[width=0.32\textwidth]{figuras/breakout.png}
+  \caption{Uma tela do Breakout, gerada pelo emulador (\code{ALE/Breakout-v5}). No topo, aparecem o placar
+    e o número de vidas.}
+  \label{fig:breakout}
+  \vspace{-1em}
+\end{wrapfigure}
+
+Neste segundo trabalho, você deverá implementar e treinar agentes para jogar o jogo de Atari
+Breakout usando o algoritmo DQN (\emph{Deep Q-Network}). Você deverá usar o artigo da
+DeepMind~\cite{mnih2015} como referência para relatar os seus resultados.
+
+Lembrando, o Atari Breakout é um jogo que consiste em rebater uma bola usando uma barra com
+movimento horizontal (Figura~\ref{fig:breakout}). O objetivo do jogo é quebrar todas as seis
+linhas de tijolos usando a bola, sem deixar que ela ultrapasse o limite da barra, o que acarretaria a perda
+de uma vida. O jogo é perdido quando as cinco vidas são perdidas. Cada tijolo
+quebrado vale pontos (as linhas mais altas valem mais).
+
+A implementação será feita em Python, usando PyTorch e as bibliotecas Gymnasium e ALE
+(\emph{Arcade Learning Environment}). O ambiente a ser utilizado é, portanto,
+\code{ALE/Breakout-v5}. Nesta versão, cada ação é repetida por 4 quadros do emulador
+(\emph{frame skip}) e, com probabilidade $0{,}25$, o emulador repete a ação anterior no lugar da
+escolhida (\emph{sticky actions}), o que torna o ambiente estocástico. As ações do ambiente são
+\code{NOOP}, \code{FIRE}, \code{RIGHT} e \code{LEFT}.
+
+\section{Compare dois agentes}
+
+Você deverá implementar dois agentes diferentes:
+\begin{enumerate}
+  \item sobre um espaço de estados \textbf{reduzido} e interpretado;
+  \item sobre a saída de imagens do emulador diretamente, ou seja, um espaço de estados
+    \textbf{bruto}, em que o estado é uma janela das últimas imagens.
+\end{enumerate}
+
+Para ambas as redes, configure a dimensão da última camada com o mesmo tamanho. Assim, poderemos
+fazer comparações das representações aprendidas.
+
+\subsection{Espaço reduzido}
+
+O estado consiste em uma tupla $(x_{\text{barra}}, b, \vb, B)$, onde
+\begin{itemize}
+  \item $x_{\text{barra}}$ é a coordenada horizontal do ponto central da barra;
+  \item $b = (b_x, b_y)$ é a coordenada da bola;
+  \item $\vb$ é o vetor de direção da bola, isto é, o seu deslocamento desde o quadro anterior;
+  \item $B \in \{0,1\}^{6 \times 18}$ é um \emph{bitmap} indicando quais tijolos ainda estão
+    intactos (6 linhas de 18 tijolos).
+\end{itemize}
+
+Só a parede de tijolos tem $2^{108} \approx 3 \times 10^{32}$ configurações; a barra, a posição e
+a direção da bola multiplicam isso por cerca de $10^{7}$. Ainda assim, o espaço de estados é muito
+menor que o espaço de possíveis imagens do emulador, de $210 \times 160$ pixels com uma paleta de
+128 cores, ou seja, $128^{210 \cdot 160}$ imagens. A extração da tupla a partir da imagem é
+fornecida e não precisará ser implementada do zero (Seção~\ref{sec:codigo}). Se o aluno, porém, tiver
+a ideia de fazer outra representação compacta, uma modificação será bem-vinda, contanto que indicada
+no relatório.
+
+Possivelmente será muito útil fazer mais \emph{feature engineering}, ou seja, transformações adicionais
+dessa entrada (será que uma representação angular seria melhor?).
+
+\subsection{Espaço bruto}
+
+Aqui o agente recebe apenas as imagens do emulador, e o trabalho de ``aprender'' as informações importantes
+para jogar o jogo (possivelmente a localização da bola, da barra e dos tijolos) será tarefa do aprendizado
+de representações da rede. Vale ressaltar que uma única imagem não informa a direção da bola, por isso o
+estado é uma janela com as últimas imagens.
+
+Sugerimos fazer um \emph{downsampling} com o seguinte procedimento, o mesmo do
+artigo~\cite{mnih2015}:
+\begin{enumerate}
+  \item converter a imagem RGB para tons de cinza, extraindo a luminância
+    ($Y = 0{,}299R + 0{,}587G + 0{,}114B$);
+  \item redimensionar a imagem para $84 \times 84$ pixels, armazenada como \code{uint8};
+  \item empilhar as $m = 4$ imagens mais recentes, obtendo um estado de dimensão
+    $4 \times 84 \times 84$.
+\end{enumerate}
+
+Se o fardo computacional continuar muito alto, faça um \emph{downsampling} mais forte ainda das imagens.
+O artigo também toma, para cada pixel, o máximo entre o quadro atual e o anterior, para remover o
+efeito de \emph{flickering} de alguns jogos. No Breakout isso não é necessário, e o
+\code{ALE/Breakout-v5} já devolve apenas o último dos 4 quadros repetidos.
+
+Note que o \emph{replay buffer} guarda estados empilhados. Com imagens \code{uint8} de
+$4 \times 84 \times 84$, cada transição $(s, a, r, s')$ ocupa cerca de 56\,kB, ou seja,
+50 mil transições ocupam cerca de 2,8\,GB de memória. Dimensione o \emph{buffer} de acordo com a
+sua máquina.
+
+\section{Código fornecido}
+\label{sec:codigo}
+
+O projeto é em Python e usa o gerenciador de pacotes \code{uv}. A instalação pode ser feita com
+\code{uv sync}. Se o(a) estudante tiver a preferência de outro gerenciador de pacotes ou linguagem
+de programação, é permitido o uso de ferramentas de IA para a conversão do código. Os componentes a
+serem implementados como parte do exercício, porém, devem ser feitos pela própria pessoa.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+  \toprule
+  Módulo & Conteúdo \\
+  \midrule
+  \code{breakout\_dqn/env.py} & \code{make\_env}: o ambiente com os \emph{wrappers} abaixo \\
+  \code{breakout\_dqn/features.py} & \code{CompactParser}: imagem $\to$ espaço reduzido \\
+  \code{breakout\_dqn/dqn.py} & esqueletos do \emph{replay buffer}, das redes e do treino \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Ambiente.} \code{make\_env(kind)} cria o \code{ALE/Breakout-v5} com um \emph{wrapper}
+que aperta \code{FIRE} automaticamente no início do episódio e após cada vida perdida (sem isso a
+bola não é lançada e o agente pode ficar parado indefinidamente). O passo em que uma vida é perdida
+é marcado com \code{info["life\_lost"] = True}. Como no artigo, vale tratar a perda de uma vida
+como estado terminal no alvo do DQN, mesmo que o episódio continue. Com \code{kind="compact"}, a
+observação é o vetor do espaço reduzido; com \code{kind="raw"}, a imagem RGB de
+$210 \times 160 \times 3$, a partir da qual você fará o pré-processamento.
+
+\paragraph{Espaço reduzido.} \code{CompactParser} localiza a bola e a barra pela cor, e os
+tijolos pela grade fixa da parede. Ele devolve um vetor de 114 posições: $b_x$, $b_y$, $\vb$, um
+indicador de bola visível (a bola some por alguns quadros após uma vida perdida), $x_{\text{barra}}$
+e os 108 bits de $B$. As coordenadas são normalizadas para $[0, 1]$.
+
+\begin{lstlisting}
+from breakout_dqn.env import make_env
+
+env = make_env("compact", seed=0)       # ou "raw" para as imagens RGB
+obs, info = env.reset(seed=0)           # obs: vetor de 114 posicoes
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+info["life_lost"]                       # True no passo em que uma vida foi perdida
+\end{lstlisting}
+
+\section{O que implementar}
+\label{sec:fc}
+
+\begin{itemize}
+  \item O pré-processamento do espaço bruto: tons de cinza, redimensionamento e pilha das últimas
+    4 imagens, por exemplo como um \emph{wrapper} do Gymnasium sobre \code{make\_env("raw")}.
+  \item As redes $Q$: uma MLP para o espaço reduzido e uma rede convolucional para o espaço bruto
+    (a arquitetura do artigo é um bom ponto de partida).
+  \item O DQN: \emph{replay buffer}, rede-alvo, política $\varepsilon$-gulosa, \emph{clipping} das
+    recompensas e o laço de treino.
+\end{itemize}
+
+É permitido mexer no código fornecido, inclusive nas assinaturas dos esqueletos.
+
+\section{Métricas}
+
+As métricas a serem utilizadas são, de acordo com o artigo da DeepMind~\cite{mnih2015}:
+\begin{itemize}
+  \item \textbf{Curvas de treino.} A pontuação média por episódio ao longo do treino, e o valor
+    médio de $\max_a Q(s, a)$ sobre um conjunto fixo de estados, coletado antes do treino (por
+    exemplo, com a política aleatória). A segunda curva costuma ser bem menos ruidosa que a
+    primeira. Veja a Figura~2 do artigo.
+  \item \textbf{Avaliação final.} A pontuação média em 30 episódios, cada um com até 5 minutos de
+    jogo (18.000 quadros), começando após um número aleatório de 0 a 30 ações \code{NOOP} e
+    usando a política $\varepsilon$-gulosa com $\varepsilon = 0{,}05$.
+  \item \textbf{Pontuação normalizada.}
+    $100 \times (\text{DQN} - \text{aleatório}) / (\text{humano} - \text{aleatório})$, com as
+    pontuações do jogador aleatório e do humano da Tabela~2 dos dados estendidos do artigo.
+\end{itemize}
+
+Relate também o tempo de treino e o hardware utilizado. O artigo treina por 50 milhões de quadros,
+o que está fora do nosso alcance. Algo como 2 a 4 milhões de quadros (500 mil a 1 milhão de ações) é mais viável.
+
+\section{Tarefas}
+
+\begin{enumerate}
+  \item \textbf{Espaço reduzido.} Treine o DQN com a MLP e apresente as curvas de treino e a
+    avaliação final.
+  \item \textbf{Espaço bruto.} Implemente o pré-processamento e a rede convolucional, treine o DQN e
+    apresente as mesmas métricas.
+  \item \textbf{Comparação.}
+    \begin{enumerate}[label=(\alph*)]
+      \item Compare os dois agentes em função do número de quadros de treino e do tempo de
+        relógio. Qual aprende mais rápido? Qual chega mais longe?
+      \item O espaço reduzido descreve o jogo quase perfeitamente e é muito menor. Isso basta para
+        que o agente reduzido seja melhor? Discuta o que cada representação facilita ou dificulta
+        para a rede.
+      \item Compare os seus resultados com os do artigo, levando em conta a diferença no número de
+        quadros de treino.
+      \item Faça uma redução de dimensionalidade para 2D de uma amostra de pares (estado, ação) ou 
+        para somente a ação que maximiza o retorno em relação ao estado. 
+        Utilize a última camada das duas redes neurais que você treinou e compare os gráficos. Use
+        algoritmos como t-SNE, UMAP ou PCA.
+    \end{enumerate}
+\end{enumerate}
+
+\paragraph{Ponto extra.} Uma implementação adicional em que a rede desconsidera os tijolos, ou seja,
+a entrada compacta, mas sem o bitmap. O quanto pior seria essa rede? Será que daria para fazer um algoritmo
+para essa entrada em vez de usar aprendizado por reforço?
+
+\section{Entrega}
+
+Código e um relatório em PDF com os gráficos e as respostas às perguntas. Por favor, use o grupo do
+WhatsApp para tirar dúvidas ou relatar problemas com o código fornecido. Leve em consideração que os 
+experimentos podem durar várias horas, dependendo do quanto você tente se aproximar dos resultados do
+artigo.
+
+\section{Uso de IA}
+
+A formulação do problema e a especificação das interfaces foram feitas sem IA. O código fornecido,
+porém, foi em sua maioria gerado automaticamente por uma LLM + harness. Se você quiser converter o
+código fornecido para outra linguagem da sua escolha, sinta-se livre para fazê-lo também com
+assistência de IA. Usar IA para tirar dúvidas do código também é permitido. No entanto, não use IA
+para nenhuma outra coisa, em particular, na implementação do que está listado na
+Seção~\ref{sec:fc} e na lógica dos experimentos.
+
+\begin{thebibliography}{9}
+  \bibitem{mnih2015} V.~Mnih et al. Human-level control through deep reinforcement learning.
+    \emph{Nature}, 518:529--533, 2015.
+\end{thebibliography}
+
+\end{document}
